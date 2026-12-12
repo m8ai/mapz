@@ -42,50 +42,135 @@ Bereich festlegen
 
         python GoogleMapDownloader.py --zoom 7 --zentrum -42 173 --groesse 4x4
 
-Quelle und Kartenart wählen
----------------------------
+ÜBERSICHT: QUELLEN, KARTENARTEN, OPTIONEN UND ZOOMSTUFEN
+=======================================================
+
     Mit --quelle wählst du den Anbieter, mit --kartentyp die Kartenart.
-    Ohne Angabe wird jeweils die erste Kartenart der Quelle genommen.
+    Ohne --quelle wird google genommen, ohne --kartentyp die erste (Standard-)
+    Kartenart der gewählten Quelle. Jede Quelle beginnt bei Zoomstufe 0.
 
-    Quelle   Kartenart      Inhalt                                       bis Zoom
-    -------  -------------  -------------------------------------------  --------
-    google   terrain        Geländekarte mit Beschriftung (Standard)        15
-             roadmap        Straßenkarte mit Beschriftung                   21
-    nasa     relief         Relief mit Meeresboden, farbig (Standard)        8
-             satellit       Satellitenbild "Blue Marble"                     8
-             nachtlichter   Erde bei Nacht (Stadtlichter 2012)               8
-             relief-grau    Höhenrelief in Graustufen, detaillierter        12
-    esri     satellit       Luft- und Satellitenbilder (Standard)           19
-             topo           Topografische Karte mit Beschriftung            19
-             roadmap        Straßenkarte mit Beschriftung                   19
-             terrain        Gelände mit Vegetation, ohne Beschriftung       13
+    Quelle google  (Standard)
+    -------------------------
+        Anbieter       Google Maps
+        Kachelgröße    512 × 512 Pixel (doppelte Auflösung)
+        Beschriftung   ja, Sprache über --sprache wählbar (de, en, fr, ...)
+        Nutzung        Massendownload laut Google-Bedingungen nicht erlaubt,
+                       automatische Abrufe werden oft mit "HTTP 403" gesperrt
 
-    Beispiele:
+        --kartentyp    Inhalt                                          Zoom
+        -------------  ----------------------------------------------  ------
+        terrain        Geländekarte mit Beschriftung (Standard)        0 – 15
+        roadmap        Straßenkarte mit Beschriftung                   0 – 21
 
+    Quelle nasa
+    -----------
+        Anbieter       NASA GIBS (Global Imagery Browse Services)
+        Kachelgröße    256 × 256 Pixel
+        Beschriftung   keine (auch keine Straßen), --sprache wirkt nicht
+        Nutzung        gemeinfrei, Download erlaubt;
+                       Quellenangabe: "NASA GIBS / Blue Marble"
+
+        --kartentyp    Inhalt                                          Zoom
+        -------------  ----------------------------------------------  ------
+        relief         Relief mit Meeresboden, farbig (Standard)       0 – 8
+        satellit       Satellitenbild "Blue Marble"                    0 – 8
+        nachtlichter   Erde bei Nacht (Stadtlichter 2012)              0 – 8
+        relief-grau    Höhenrelief in Graustufen, detaillierter        0 – 12
+
+    Quelle esri
+    -----------
+        Anbieter       Esri ArcGIS Online
+        Kachelgröße    256 × 256 Pixel
+        Beschriftung   je nach Kartenart; englisch bzw. Landessprache,
+                       --sprache wirkt nicht
+        Nutzung        Speichern zur Offline-Nutzung nur mit ArcGIS-Lizenz;
+                       Quellenangabe Pflicht, z. B. für satellit: "Esri, Maxar,
+                       Earthstar Geographics, and the GIS User Community"
+
+        --kartentyp    Inhalt                                          Zoom
+        -------------  ----------------------------------------------  ------
+        satellit       Luft- und Satellitenbilder (Standard)           0 – 19
+        topo           Topografische Karte mit Beschriftung            0 – 19
+        roadmap        Straßenkarte mit Beschriftung                   0 – 19
+        terrain        Gelände mit Vegetation, ohne Beschriftung       0 – 13
+
+        Bei satellit gibt es in Städten oft Bilder bis Zoom 19 (teils mehr), in
+        abgelegenen Gegenden deutlich weniger. Wo keine Bilder vorliegen, liefert
+        Esri eine graue Kachel "Map data not yet available".
+
+    Eigene Quelle (--url)
+    ---------------------
+        Beliebige Kachel-URL mit den Platzhaltern {x}, {y}, {z} und optional {lang}.
+        Kachelgröße über --kachelgroesse (Standard 256). Zoombereich und
+        Nutzungsbedingungen hängen vom Anbieter ab; --quelle und --kartentyp
+        werden dann ignoriert.
+
+    Die Zoom-Obergrenzen sind Richtwerte. Liegt --zoom darüber, gibt das Skript
+    einen Hinweis aus und versucht es trotzdem.
+
+    Welche Option wirkt bei welcher Quelle
+    --------------------------------------
+        Option                google   nasa   esri   --url
+        --------------------  -------  -----  -----  ---------------------
+        --kartentyp           ja       ja     ja     nein
+        --sprache             ja       nein   nein   nur mit {lang} in URL
+        --kachelgroesse       nein     nein   nein   ja
+        alle übrigen Optionen ja       ja     ja     ja
+        (Bereich, --zoom, --ausgabe, --cache, --pause, --timeout,
+         --versuche, --nur-laden, --max-megapixel)
+
+    Zoomstufen und Auflösung
+    ------------------------
+        Auf Zoomstufe z besteht die Welt aus 2^z × 2^z Kacheln. Bildgröße in
+        Pixeln = Anzahl Kacheln × Kachelgröße. Die Auflösung gilt am Äquator,
+        Richtung Pole wird sie feiner (bei 50° Breite etwa um den Faktor 0,64).
+
+                 Kacheln     Welt in Pixeln (Breite)      Meter pro Pixel
+        Zoom    pro Achse     256-px-K.     512-px-K.     256 px     512 px
+        ----  -----------  ------------  ------------  ---------  ---------
+           0            1           256           512     157 km      78 km
+           1            2           512         1.024      78 km      39 km
+           2            4         1.024         2.048      39 km      20 km
+           3            8         2.048         4.096      20 km     9,8 km
+           4           16         4.096         8.192     9,8 km     4,9 km
+           5           32         8.192        16.384     4,9 km     2,4 km
+           6           64        16.384        32.768     2,4 km     1,2 km
+           7          128        32.768        65.536     1,2 km      611 m
+           8          256        65.536       131.072      611 m      306 m
+           9          512       131.072       262.144      306 m      153 m
+          10        1.024       262.144       524.288      153 m       76 m
+          11        2.048       524.288     1.048.576       76 m       38 m
+          12        4.096     1.048.576     2.097.152       38 m       19 m
+          13        8.192     2.097.152     4.194.304       19 m      9,6 m
+          14       16.384     4.194.304     8.388.608      9,6 m      4,8 m
+          15       32.768     8.388.608    16.777.216      4,8 m      2,4 m
+          16       65.536    16.777.216    33.554.432      2,4 m      1,2 m
+          17      131.072    33.554.432    67.108.864      1,2 m      60 cm
+          18      262.144    67.108.864   134.217.728      60 cm      30 cm
+          19      524.288   134.217.728   268.435.456      30 cm      15 cm
+          20    1.048.576   268.435.456   536.870.912      15 cm       7 cm
+          21    2.097.152   536.870.912 1.073.741.824       7 cm       4 cm
+
+        512-px-Kacheln: google.  256-px-Kacheln: nasa, esri.
+        Arbeitsspeicher für das Gesamtbild: etwa Breite × Höhe × 3 Byte
+        (z. B. 10.000 × 10.000 Pixel = 100 Megapixel ≈ 300 MB). Eine ganze Weltkarte
+        ist deshalb nur bis etwa Zoom 7 (google) bzw. Zoom 8 (nasa, esri) praktikabel.
+
+    Beispiele
+    ---------
         python GoogleMapDownloader.py --zoom 12 --zentrum 52.52 13.405 --groesse 4x4 --kartentyp roadmap
         python GoogleMapDownloader.py --quelle nasa --zoom 5 --welt
         python GoogleMapDownloader.py --quelle nasa --kartentyp satellit --zoom 6 --bereich 72 -25 34 45
         python GoogleMapDownloader.py --quelle esri --zoom 16 --zentrum 52.5163 13.3777 --groesse 4x4
         python GoogleMapDownloader.py --quelle esri --kartentyp topo --zoom 12 --zentrum 47.42 10.98 --groesse 4x4
 
-    Die NASA-Karten haben keine Straßen und keine Beschriftung, dürfen aber frei
-    heruntergeladen und verwendet werden (Quellenangabe: NASA GIBS / Blue Marble).
-    Google blockiert automatische Abrufe häufig mit "HTTP 403".
-    Die Esri-Karten sind englisch bzw. in der Landessprache beschriftet, --sprache
-    wirkt dort nicht.
-    Esri World Imagery zeigt weltweit Luft- und Satellitenbilder ohne Beschriftung.
-    In Städten gibt es oft Bilder bis Zoom 19, in abgelegenen Gegenden deutlich
-    weniger; wo keine Bilder vorliegen, liefert Esri eine graue Kachel mit dem
-    Hinweis "Map data not yet available". Quellenangabe: "Esri, Maxar, Earthstar
-    Geographics, and the GIS User Community".
-
 Weitere Optionen
 ----------------
-    --quelle NAME         Kachelquelle: google (Standard), nasa oder esri
-    --kartentyp TYP       Kartenart der gewählten Quelle (siehe Tabelle oben)
+    --quelle NAME         Kachelquelle: google (Standard), nasa oder esri (siehe Übersicht)
+    --kartentyp TYP       Kartenart der gewählten Quelle (siehe Übersicht)
     --url VORLAGE         eigene Kachel-URL mit den Platzhaltern {x} {y} {z} und optional {lang}
     --kachelgroesse N     Kantenlänge einer Kachel in Pixeln (nur zusammen mit --url, Standard 256)
-    --sprache CODE        Sprache der Beschriftung, z. B. de oder en (Standard: de)
+    --sprache CODE        Sprache der Beschriftung, nur bei google, z. B. de oder en (Standard: de)
     --ausgabe DATEI       Ergebnisdatei; die Endung bestimmt das Format: .jpg .png .tif
                           (Standard: karte.jpg)
     --cache ORDNER        Ordner für die zwischengespeicherten Kacheln (Standard: tile)
@@ -97,13 +182,6 @@ Weitere Optionen
 
     Alle Optionen mit Erklärung:  python GoogleMapDownloader.py --help
 
-Zoomstufen
-----------
-    Auf Zoomstufe z besteht die Welt aus 2^z × 2^z Kacheln (Zoom 7 = 128 × 128).
-    Bildgröße in Pixeln = Anzahl Kacheln × Kachelgröße.
-    Arbeitsspeicher für das Gesamtbild: etwa Breite × Höhe × 3 Byte
-    (z. B. 10.000 × 10.000 Pixel = 100 Megapixel ≈ 300 MB).
-
 Gut zu wissen
 -------------
     * Geladene Kacheln landen im Cache-Ordner, getrennt nach Quelle, Kartenart,
@@ -112,10 +190,7 @@ Gut zu wissen
     * Kacheln, die auch nach mehreren Versuchen fehlen, werden am Ende aufgelistet
       und im Bild grau dargestellt. Ein erneuter Start versucht sie noch einmal.
     * JPEG erlaubt höchstens 65.535 Pixel Kantenlänge. Für größere Bilder .png verwenden.
-    * Beachte die Nutzungsbedingungen der Kachelquelle: Google erlaubt das massenhafte
-      Herunterladen seiner Kacheln nicht. Esri erlaubt das Speichern von Kacheln zur
-      Offline-Nutzung nur mit passender ArcGIS-Lizenz und verlangt immer eine
-      Quellenangabe. Die NASA-Kacheln sind gemeinfrei.
+    * Beachte die Nutzungsbedingungen der Kachelquelle (siehe Übersicht, Zeile "Nutzung").
 """
 
 import argparse
