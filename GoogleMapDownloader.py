@@ -12,9 +12,9 @@ ANLEITUNG
 
 Voraussetzungen
 ---------------
-    Python 3.8 oder neuer und die Bildbibliothek Pillow:
+    Python 3.8 oder neuer, die Bildbibliothek Pillow und die HTTP-Bibliothek requests:
 
-        pip install pillow
+        pip install pillow requests
 
 Bereich festlegen
 -----------------
@@ -109,9 +109,7 @@ import math
 import os
 import sys
 import time
-import urllib.error
-import urllib.request
-
+import requests
 from PIL import Image, UnidentifiedImageError
 
 
@@ -165,9 +163,6 @@ QUELLEN = {
 
 # Web Mercator ist nur bis zu diesem Breitengrad definiert (darüber wird die Projektion unendlich).
 MAX_BREITENGRAD = 85.0511287798
-
-# Kennung, mit der sich das Skript bei den Kachelservern meldet.
-USER_AGENT = "GoogleMapDownloader/2.0 (Python)"
 
 # Größte Kantenlänge, die das JPEG-Format speichern kann.
 JPEG_MAX_KANTE = 65535
@@ -294,9 +289,12 @@ def pruefe_bild(pfad):
     return format_name
 
 
-def lade_kachel(url, ordner, x, y, timeout, versuche):
+def lade_kachel(sitzung, url, ordner, x, y, timeout, versuche):
     """
     Liefert den Pfad einer Kachel, aus dem Cache oder frisch heruntergeladen.
+
+    sitzung ist eine requests.Session, die die Verbindung zum Server über alle
+    Kacheln hinweg offen hält, statt für jede Kachel eine neue aufzubauen.
 
     Rückgabe: (pfad, status). status ist "cache" oder "geladen"; schlägt alles fehl,
     ist pfad None und status enthält die letzte Fehlermeldung.
@@ -319,9 +317,10 @@ def lade_kachel(url, ordner, x, y, timeout, versuche):
     for versuch in range(1, versuche + 1):
         try:
             # Herunterladen mit Zeitlimit, damit eine hängende Verbindung den Lauf nicht blockiert (Fehler 7).
-            anfrage = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(anfrage, timeout=timeout) as antwort:
-                daten = antwort.read()
+            antwort = sitzung.get(url, timeout=timeout)
+            # Bei Fehlercodes des Servers (4xx, 5xx) eine HTTPError-Ausnahme auslösen.
+            antwort.raise_for_status()
+            daten = antwort.content
 
             # Erst in eine temporäre Datei schreiben und prüfen. Nur ein vollständiges,
             # gültiges Bild wird unter dem endgültigen Namen abgelegt (Fehler 2).
@@ -332,11 +331,16 @@ def lade_kachel(url, ordner, x, y, timeout, versuche):
             os.replace(temp, ziel)
             return ziel, "geladen"
 
-        except urllib.error.HTTPError as fehler:
-            letzter_fehler = f"HTTP {fehler.code}"
+        except requests.HTTPError as fehler:
+            code = fehler.response.status_code
+            letzter_fehler = f"HTTP {code}"
             # 404 heißt: Diese Kachel gibt es nicht. Weitere Versuche wären zwecklos.
-            if fehler.code == 404:
+            if code == 404:
                 break
+        except requests.Timeout:
+            letzter_fehler = f"keine Antwort innerhalb von {timeout:g} Sekunden"
+        except requests.ConnectionError:
+            letzter_fehler = "keine Verbindung zum Server"
         except UnidentifiedImageError:
             # Der Server hat etwas geschickt, das kein Bild ist (z. B. eine Fehlerseite).
             letzter_fehler = "Antwort des Servers ist kein gültiges Bild"
@@ -507,12 +511,15 @@ def main():
     kacheln = {}
     fehlend = []
     aus_cache = geladen = 0
+    # Eine gemeinsame Verbindung für alle Downloads. Es wird kein eigener User-Agent
+    # gesetzt, requests schickt seine Standardkennung (python-requests/<Version>).
+    sitzung = requests.Session()
     try:
         for zeile in range(hoehe):
             for spalte in range(breite):
                 x, y = x0 + spalte, y0 + zeile
                 url = url_vorlage.format(x=x, y=y, z=args.zoom, lang=args.sprache)
-                pfad, status = lade_kachel(url, ordner, x, y, args.timeout, args.versuche)
+                pfad, status = lade_kachel(sitzung, url, ordner, x, y, args.timeout, args.versuche)
                 kacheln[(spalte, zeile)] = pfad
 
                 if status == "cache":
@@ -533,6 +540,8 @@ def main():
     except KeyboardInterrupt:
         print("\nAbgebrochen. Bereits geladene Kacheln bleiben im Cache, ein neuer Start macht dort weiter.")
         sys.exit(130)
+    finally:
+        sitzung.close()
     print()
 
     # Zusammenfassung der fehlenden Kacheln.
