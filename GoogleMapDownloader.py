@@ -55,20 +55,27 @@ Quelle und Kartenart wählen
              satellit       Satellitenbild "Blue Marble"                     8
              nachtlichter   Erde bei Nacht (Stadtlichter 2012)               8
              relief-grau    Höhenrelief in Graustufen, detaillierter        12
+    esri     satellit       Luft- und Satellitenbilder "World Imagery"      19
 
     Beispiele:
 
         python GoogleMapDownloader.py --zoom 12 --zentrum 52.52 13.405 --groesse 4x4 --kartentyp roadmap
         python GoogleMapDownloader.py --quelle nasa --zoom 5 --welt
         python GoogleMapDownloader.py --quelle nasa --kartentyp satellit --zoom 6 --bereich 72 -25 34 45
+        python GoogleMapDownloader.py --quelle esri --zoom 16 --zentrum 52.5163 13.3777 --groesse 4x4
 
     Die NASA-Karten haben keine Straßen und keine Beschriftung, dürfen aber frei
     heruntergeladen und verwendet werden (Quellenangabe: NASA GIBS / Blue Marble).
     Google blockiert automatische Abrufe häufig mit "HTTP 403".
+    Esri World Imagery zeigt weltweit Luft- und Satellitenbilder ohne Beschriftung.
+    In Städten gibt es oft Bilder bis Zoom 19, in abgelegenen Gegenden deutlich
+    weniger; wo keine Bilder vorliegen, liefert Esri eine graue Kachel mit dem
+    Hinweis "Map data not yet available". Quellenangabe: "Esri, Maxar, Earthstar
+    Geographics, and the GIS User Community".
 
 Weitere Optionen
 ----------------
-    --quelle NAME         Kachelquelle: google (Standard) oder nasa
+    --quelle NAME         Kachelquelle: google (Standard), nasa oder esri
     --kartentyp TYP       Kartenart der gewählten Quelle (siehe Tabelle oben)
     --url VORLAGE         eigene Kachel-URL mit den Platzhaltern {x} {y} {z} und optional {lang}
     --kachelgroesse N     Kantenlänge einer Kachel in Pixeln (nur zusammen mit --url, Standard 256)
@@ -100,7 +107,9 @@ Gut zu wissen
       und im Bild grau dargestellt. Ein erneuter Start versucht sie noch einmal.
     * JPEG erlaubt höchstens 65.535 Pixel Kantenlänge. Für größere Bilder .png verwenden.
     * Beachte die Nutzungsbedingungen der Kachelquelle: Google erlaubt das massenhafte
-      Herunterladen seiner Kacheln nicht, die NASA-Kacheln sind gemeinfrei.
+      Herunterladen seiner Kacheln nicht. Esri erlaubt das Speichern von Kacheln zur
+      Offline-Nutzung nur mit passender ArcGIS-Lizenz und verlangt immer eine
+      Quellenangabe. Die NASA-Kacheln sind gemeinfrei.
 """
 
 import argparse
@@ -157,6 +166,15 @@ QUELLEN = {
                 "code": "ASTER_GDEM_Greyscale_Shaded_Relief/default/GoogleMapsCompatible_Level12",
                 "max_zoom": 12,
             },
+        },
+    },
+    "esri": {
+        # Esri ArcGIS Online, Basiskarte "World Imagery" (Luft- und Satellitenbilder).
+        # Wie bei GIBS steht y vor x; {typ} ist der Name des Kartendienstes.
+        "url": "https://server.arcgisonline.com/ArcGIS/rest/services/{typ}/MapServer/tile/{z}/{y}/{x}",
+        "kachelgroesse": 256,
+        "kartentypen": {
+            "satellit": {"code": "World_Imagery", "max_zoom": 19},
         },
     },
 }
@@ -428,7 +446,7 @@ def lies_argumente():
     alle_typen = sorted({typ for q in QUELLEN.values() for typ in q.get("kartentypen", {})})
     parser.add_argument("--kartentyp", choices=alle_typen,
                         help="Kartenart der Quelle: google = terrain, roadmap; "
-                             "nasa = relief, satellit, nachtlichter, relief-grau")
+                             "nasa = relief, satellit, nachtlichter, relief-grau; esri = satellit")
     parser.add_argument("--url", help="eigene URL-Vorlage mit {x} {y} {z} und optional {lang}")
     parser.add_argument("--kachelgroesse", type=int, default=256,
                         help="Kachelgröße in Pixeln bei --url (Standard: 256)")
