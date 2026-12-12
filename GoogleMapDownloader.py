@@ -42,20 +42,34 @@ Bereich festlegen
 
         python GoogleMapDownloader.py --zoom 7 --zentrum -42 173 --groesse 4x4
 
-Kartenart wählen
-----------------
-    Standard ist die Geländekarte (terrain). Für die Straßenkarte --kartentyp roadmap
-    anhängen:
+Quelle und Kartenart wählen
+---------------------------
+    Mit --quelle wählst du den Anbieter, mit --kartentyp die Kartenart.
+    Ohne Angabe wird jeweils die erste Kartenart der Quelle genommen.
+
+    Quelle   Kartenart      Inhalt                                       bis Zoom
+    -------  -------------  -------------------------------------------  --------
+    google   terrain        Geländekarte mit Beschriftung (Standard)        15
+             roadmap        Straßenkarte mit Beschriftung                   21
+    nasa     relief         Relief mit Meeresboden, farbig (Standard)        8
+             satellit       Satellitenbild "Blue Marble"                     8
+             nachtlichter   Erde bei Nacht (Stadtlichter 2012)               8
+             relief-grau    Höhenrelief in Graustufen, detaillierter        12
+
+    Beispiele:
 
         python GoogleMapDownloader.py --zoom 12 --zentrum 52.52 13.405 --groesse 4x4 --kartentyp roadmap
+        python GoogleMapDownloader.py --quelle nasa --zoom 5 --welt
+        python GoogleMapDownloader.py --quelle nasa --kartentyp satellit --zoom 6 --bereich 72 -25 34 45
 
-    Die Geländekarte gibt es meist nur bis Zoomstufe 15, die Straßenkarte bis 21.
+    Die NASA-Karten haben keine Straßen und keine Beschriftung, dürfen aber frei
+    heruntergeladen und verwendet werden (Quellenangabe: NASA GIBS / Blue Marble).
+    Google blockiert automatische Abrufe häufig mit "HTTP 403".
 
 Weitere Optionen
 ----------------
-    --quelle NAME         Kachelquelle: google (Standard) oder nasa-relief
-    --kartentyp TYP       Kartenart bei --quelle google: terrain (Gelände, Standard)
-                          oder roadmap (Straßenkarte)
+    --quelle NAME         Kachelquelle: google (Standard) oder nasa
+    --kartentyp TYP       Kartenart der gewählten Quelle (siehe Tabelle oben)
     --url VORLAGE         eigene Kachel-URL mit den Platzhaltern {x} {y} {z} und optional {lang}
     --kachelgroesse N     Kantenlänge einer Kachel in Pixeln (nur zusammen mit --url, Standard 256)
     --sprache CODE        Sprache der Beschriftung, z. B. de oder en (Standard: de)
@@ -123,14 +137,29 @@ QUELLEN = {
             "roadmap": {"code": "m", "max_zoom": 21},
         },
     },
-    "nasa-relief": {
-        "url": (
-            "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/"
-            "BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/"
-            "{z}/{y}/{x}.jpeg"
-        ),
+    "nasa": {
+        # NASA GIBS (Global Imagery Browse Services), frei nutzbar.
+        # Bei GIBS steht y vor x in der Adresse; {typ} ist hier der Ebenenpfad.
+        "url": "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/{typ}/{z}/{y}/{x}.jpg",
         "kachelgroesse": 256,
-        "max_zoom": 8,
+        "kartentypen": {
+            "relief": {
+                "code": "BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8",
+                "max_zoom": 8,
+            },
+            "satellit": {
+                "code": "BlueMarble_NextGeneration/default/GoogleMapsCompatible_Level8",
+                "max_zoom": 8,
+            },
+            "nachtlichter": {
+                "code": "VIIRS_CityLights_2012/default/GoogleMapsCompatible_Level8",
+                "max_zoom": 8,
+            },
+            "relief-grau": {
+                "code": "ASTER_GDEM_Greyscale_Shaded_Relief/default/GoogleMapsCompatible_Level12",
+                "max_zoom": 12,
+            },
+        },
     },
 }
 
@@ -391,8 +420,11 @@ def lies_argumente():
                         help="Größe in Kacheln, z. B. 5x5 (für --zentrum und --start)")
     parser.add_argument("--quelle", choices=sorted(QUELLEN), default="google",
                         help="vordefinierte Kachelquelle (Standard: google)")
-    parser.add_argument("--kartentyp", choices=["terrain", "roadmap"],
-                        help="Kartenart bei --quelle google: terrain (Gelände, Standard) oder roadmap (Straßenkarte)")
+    # Alle Kartenarten aller Quellen; ob sie zur gewählten Quelle passt, prüft main().
+    alle_typen = sorted({typ for q in QUELLEN.values() for typ in q.get("kartentypen", {})})
+    parser.add_argument("--kartentyp", choices=alle_typen,
+                        help="Kartenart der Quelle: google = terrain, roadmap; "
+                             "nasa = relief, satellit, nachtlichter, relief-grau")
     parser.add_argument("--url", help="eigene URL-Vorlage mit {x} {y} {z} und optional {lang}")
     parser.add_argument("--kachelgroesse", type=int, default=256,
                         help="Kachelgröße in Pixeln bei --url (Standard: 256)")
@@ -435,13 +467,16 @@ def main():
         url_vorlage = quelle["url"]
         kachelgroesse = quelle["kachelgroesse"]
         if "kartentypen" in quelle:
-            # Gewählte Kartenart, ohne Angabe die erste der Liste (terrain).
+            # Gewählte Kartenart, ohne Angabe die erste der Liste der Quelle.
             kartentyp = args.kartentyp or next(iter(quelle["kartentypen"]))
+            if kartentyp not in quelle["kartentypen"]:
+                sys.exit(f"Fehler: Die Quelle {args.quelle} kennt die Kartenart '{kartentyp}' nicht. "
+                         f"Möglich sind: {', '.join(quelle['kartentypen'])}")
             typ = quelle["kartentypen"][kartentyp]
             url_vorlage = url_vorlage.replace("{typ}", typ["code"])
             max_zoom = typ["max_zoom"]
             # Die Kartenart gehört in den Namen des Cache-Ordners, sonst würden
-            # Gelände- und Straßenkacheln vermischt.
+            # Kacheln verschiedener Kartenarten vermischt.
             quelle_name = f"{quelle_name}_{kartentyp}"
         else:
             max_zoom = quelle["max_zoom"]
