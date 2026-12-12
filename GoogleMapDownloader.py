@@ -55,7 +55,10 @@ Quelle und Kartenart wählen
              satellit       Satellitenbild "Blue Marble"                     8
              nachtlichter   Erde bei Nacht (Stadtlichter 2012)               8
              relief-grau    Höhenrelief in Graustufen, detaillierter        12
-    esri     satellit       Luft- und Satellitenbilder "World Imagery"      19
+    esri     satellit       Luft- und Satellitenbilder (Standard)           19
+             topo           Topografische Karte mit Beschriftung            19
+             roadmap        Straßenkarte mit Beschriftung                   19
+             terrain        Gelände mit Vegetation, ohne Beschriftung       13
 
     Beispiele:
 
@@ -63,10 +66,13 @@ Quelle und Kartenart wählen
         python GoogleMapDownloader.py --quelle nasa --zoom 5 --welt
         python GoogleMapDownloader.py --quelle nasa --kartentyp satellit --zoom 6 --bereich 72 -25 34 45
         python GoogleMapDownloader.py --quelle esri --zoom 16 --zentrum 52.5163 13.3777 --groesse 4x4
+        python GoogleMapDownloader.py --quelle esri --kartentyp topo --zoom 12 --zentrum 47.42 10.98 --groesse 4x4
 
     Die NASA-Karten haben keine Straßen und keine Beschriftung, dürfen aber frei
     heruntergeladen und verwendet werden (Quellenangabe: NASA GIBS / Blue Marble).
     Google blockiert automatische Abrufe häufig mit "HTTP 403".
+    Die Esri-Karten sind englisch bzw. in der Landessprache beschriftet, --sprache
+    wirkt dort nicht.
     Esri World Imagery zeigt weltweit Luft- und Satellitenbilder ohne Beschriftung.
     In Städten gibt es oft Bilder bis Zoom 19, in abgelegenen Gegenden deutlich
     weniger; wo keine Bilder vorliegen, liefert Esri eine graue Kachel mit dem
@@ -169,12 +175,16 @@ QUELLEN = {
         },
     },
     "esri": {
-        # Esri ArcGIS Online, Basiskarte "World Imagery" (Luft- und Satellitenbilder).
+        # Esri ArcGIS Online, frei abrufbare Basiskarten (Satellit, Topo, Straße, Gelände).
         # Wie bei GIBS steht y vor x; {typ} ist der Name des Kartendienstes.
         "url": "https://server.arcgisonline.com/ArcGIS/rest/services/{typ}/MapServer/tile/{z}/{y}/{x}",
         "kachelgroesse": 256,
         "kartentypen": {
+            # Der erste Eintrag ist der Standard, wenn --kartentyp fehlt.
             "satellit": {"code": "World_Imagery", "max_zoom": 19},
+            "topo": {"code": "World_Topo_Map", "max_zoom": 19},
+            "roadmap": {"code": "World_Street_Map", "max_zoom": 19},
+            "terrain": {"code": "World_Terrain_Base", "max_zoom": 13},
         },
     },
 }
@@ -446,7 +456,7 @@ def lies_argumente():
     alle_typen = sorted({typ for q in QUELLEN.values() for typ in q.get("kartentypen", {})})
     parser.add_argument("--kartentyp", choices=alle_typen,
                         help="Kartenart der Quelle: google = terrain, roadmap; "
-                             "nasa = relief, satellit, nachtlichter, relief-grau; esri = satellit")
+                             "nasa = relief, satellit, nachtlichter, relief-grau; esri = satellit, topo, roadmap, terrain")
     parser.add_argument("--url", help="eigene URL-Vorlage mit {x} {y} {z} und optional {lang}")
     parser.add_argument("--kachelgroesse", type=int, default=256,
                         help="Kachelgröße in Pixeln bei --url (Standard: 256)")
