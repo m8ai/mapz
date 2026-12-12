@@ -73,8 +73,8 @@ Weitere Optionen
     --url VORLAGE         eigene Kachel-URL mit den Platzhaltern {x} {y} {z} und optional {lang}
     --kachelgroesse N     Kantenlänge einer Kachel in Pixeln (nur zusammen mit --url, Standard 256)
     --sprache CODE        Sprache der Beschriftung, z. B. de oder en (Standard: de)
-    --ausgabe DATEI       Ergebnisdatei; die Endung bestimmt das Format: .png .jpg .tif
-                          (Standard: karte.png)
+    --ausgabe DATEI       Ergebnisdatei; die Endung bestimmt das Format: .jpg .png .tif
+                          (Standard: karte.jpg)
     --cache ORDNER        Ordner für die zwischengespeicherten Kacheln (Standard: tile)
     --pause SEKUNDEN      Wartezeit nach jedem Download (Standard: 1)
     --timeout SEKUNDEN    Maximale Wartezeit auf eine Serverantwort (Standard: 30)
@@ -98,11 +98,7 @@ Gut zu wissen
       bereits vorhandene Kacheln werden nicht erneut geladen.
     * Kacheln, die auch nach mehreren Versuchen fehlen, werden am Ende aufgelistet
       und im Bild grau dargestellt. Ein erneuter Start versucht sie noch einmal.
-    * Alle Kacheln werden im Cache als PNG gespeichert, egal in welchem Format der
-      Server sie liefert. Auch das Gesamtbild wird standardmäßig als PNG gespeichert.
-      PNG ist verlustfrei, die Dateien werden aber größer als JPEG.
-    * Wer doch JPEG möchte (--ausgabe karte.jpg): JPEG erlaubt höchstens 65.535 Pixel
-      Kantenlänge.
+    * JPEG erlaubt höchstens 65.535 Pixel Kantenlänge. Für größere Bilder .png verwenden.
     * Beachte die Nutzungsbedingungen der Kachelquelle: Google erlaubt das massenhafte
       Herunterladen seiner Kacheln nicht, die NASA-Kacheln sind gemeinfrei.
 """
@@ -176,9 +172,7 @@ USER_AGENT = "GoogleMapDownloader/2.0 (Python)"
 # Größte Kantenlänge, die das JPEG-Format speichern kann.
 JPEG_MAX_KANTE = 65535
 
-# Bildformate, die als Kachel vom Server angenommen werden. Im Cache werden alle
-# Kacheln einheitlich als PNG abgelegt; ältere .jpg/.webp-Kacheln aus früheren
-# Versionen werden beim nächsten Lauf automatisch nach PNG umgewandelt.
+# Erlaubte Bildformate der Kacheln und die Dateiendung, unter der sie im Cache liegen.
 ENDUNGEN = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
 
 # Füllfarbe für Kacheln, die nicht geladen werden konnten.
@@ -282,8 +276,7 @@ def cache_ordner(basis, quelle_name, url_vorlage, sprache, zoom):
 
 def finde_kachel(ordner, x, y):
     """Sucht eine bereits gespeicherte Kachel und gibt ihren Pfad zurück, sonst None."""
-    # PNG zuerst, denn so werden Kacheln seit dieser Version gespeichert.
-    for endung in [".png"] + [e for e in ENDUNGEN.values() if e != ".png"]:
+    for endung in ENDUNGEN.values():
         pfad = os.path.join(ordner, str(x), f"{y}{endung}")
         if os.path.isfile(pfad):
             return pfad
@@ -301,21 +294,6 @@ def pruefe_bild(pfad):
     return format_name
 
 
-def speichere_als_png(quelle, ziel):
-    """Wandelt eine Bilddatei in PNG um und legt sie sicher unter ziel ab."""
-    # Erst in eine temporäre Datei schreiben und dann umbenennen, damit bei einem
-    # Abbruch keine halbe PNG-Datei im Cache liegen bleibt.
-    temp = ziel + ".tmp"
-    try:
-        with Image.open(quelle) as bild:
-            # Einheitlich RGB: Das Gesamtbild hat ohnehin keine Transparenz.
-            bild.convert("RGB").save(temp, format="PNG")
-        os.replace(temp, ziel)
-    finally:
-        if os.path.exists(temp):
-            os.remove(temp)
-
-
 def lade_kachel(url, ordner, x, y, timeout, versuche):
     """
     Liefert den Pfad einer Kachel, aus dem Cache oder frisch heruntergeladen.
@@ -323,25 +301,19 @@ def lade_kachel(url, ordner, x, y, timeout, versuche):
     Rückgabe: (pfad, status). status ist "cache" oder "geladen"; schlägt alles fehl,
     ist pfad None und status enthält die letzte Fehlermeldung.
     """
-    # Jede Spalte bekommt einen eigenen Unterordner; fehlende Ordner werden angelegt (Fehler 9).
-    spalte = os.path.join(ordner, str(x))
-    ziel = os.path.join(spalte, f"{y}.png")
-
     # Zuerst im Cache nachsehen. Eine defekte Datei wird gelöscht und neu geladen.
     vorhanden = finde_kachel(ordner, x, y)
     if vorhanden:
         try:
             pruefe_bild(vorhanden)
-            # Kacheln aus älteren Versionen (JPEG/WebP) nach PNG umwandeln.
-            if vorhanden != ziel:
-                speichere_als_png(vorhanden, ziel)
-                os.remove(vorhanden)
-            return ziel, "cache"
+            return vorhanden, "cache"
         except Exception:
             os.remove(vorhanden)
 
+    # Jede Spalte bekommt einen eigenen Unterordner; fehlende Ordner werden angelegt (Fehler 9).
+    spalte = os.path.join(ordner, str(x))
     os.makedirs(spalte, exist_ok=True)
-    temp = os.path.join(spalte, f"{y}.download")
+    temp = os.path.join(spalte, f"{y}.tmp")
 
     letzter_fehler = "unbekannter Fehler"
     for versuch in range(1, versuche + 1):
@@ -352,11 +324,12 @@ def lade_kachel(url, ordner, x, y, timeout, versuche):
                 daten = antwort.read()
 
             # Erst in eine temporäre Datei schreiben und prüfen. Nur ein vollständiges,
-            # gültiges Bild wird als PNG unter dem endgültigen Namen abgelegt (Fehler 2).
+            # gültiges Bild wird unter dem endgültigen Namen abgelegt (Fehler 2).
             with open(temp, "wb") as datei:
                 datei.write(daten)
-            pruefe_bild(temp)
-            speichere_als_png(temp, ziel)
+            format_name = pruefe_bild(temp)
+            ziel = os.path.join(spalte, f"{y}{ENDUNGEN[format_name]}")
+            os.replace(temp, ziel)
             return ziel, "geladen"
 
         except urllib.error.HTTPError as fehler:
@@ -456,7 +429,7 @@ def lies_argumente():
     parser.add_argument("--kachelgroesse", type=int, default=256,
                         help="Kachelgröße in Pixeln bei --url (Standard: 256)")
     parser.add_argument("--sprache", default="de", help="Sprache der Beschriftung (Standard: de)")
-    parser.add_argument("--ausgabe", default="karte.png", help="Ergebnisdatei (Standard: karte.png)")
+    parser.add_argument("--ausgabe", default="karte.jpg", help="Ergebnisdatei (Standard: karte.jpg)")
     parser.add_argument("--cache", default="tile", help="Cache-Ordner (Standard: tile)")
     parser.add_argument("--pause", type=float, default=1.0, help="Sekunden Pause nach jedem Download (Standard: 1)")
     parser.add_argument("--timeout", type=float, default=30.0, help="Zeitlimit pro Anfrage in Sekunden (Standard: 30)")
