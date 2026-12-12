@@ -1,163 +1,503 @@
-#!/usr/bin/python
-# GoogleMapDownloader.py 
-# Created by Hayden Eskriett [http://eskriett.com]
-#
-# A script which when given a longitude, latitude and zoom level downloads a
-# high resolution google map
-# Find the associated blog post at: http://blog.eskriett.com/2013/07/19/downloading-google-maps/
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+GoogleMapDownloader – lädt Kartenkacheln herunter und setzt sie zu einem großen Bild zusammen.
 
-#import urllib3 as urllib
-import urllib.request
-#import Image
-from PIL import Image
-import os
+Basiert auf dem GoogleMapDownloader von Hayden Eskriett (http://eskriett.com),
+vollständig überarbeitet.
+
+
+ANLEITUNG
+=========
+
+Voraussetzungen
+---------------
+    Python 3.8 oder neuer und die Bildbibliothek Pillow:
+
+        pip install pillow
+
+Bereich festlegen
+-----------------
+    Der Kartenausschnitt wird auf genau EINE der folgenden Arten angegeben.
+    Die Zoomstufe (--zoom) ist immer Pflicht.
+
+    1) Um eine Koordinate herum (Breitengrad, Längengrad, Größe in Kacheln).
+       Die Koordinate liegt in der Mitte des Bildes:
+
+        python GoogleMapDownloader.py --zoom 10 --zentrum 52.52 13.405 --groesse 5x5
+
+    2) Über einen Kartenausschnitt in Grad (Nord, West, Süd, Ost):
+
+        python GoogleMapDownloader.py --zoom 8 --bereich 55.1 5.8 47.2 15.1
+
+    3) Direkt über Kachelnummern (linke obere Kachel x y, dazu die Größe):
+
+        python GoogleMapDownloader.py --zoom 7 --start 4 11 --groesse 124x83
+
+    4) Die ganze Welt:
+
+        python GoogleMapDownloader.py --zoom 4 --welt
+
+    Negative Koordinaten bedeuten Süden bzw. Westen, z. B. Neuseeland:
+
+        python GoogleMapDownloader.py --zoom 7 --zentrum -42 173 --groesse 4x4
+
+Weitere Optionen
+----------------
+    --quelle NAME         Kachelquelle: google-gelaende (Standard) oder nasa-relief
+    --url VORLAGE         eigene Kachel-URL mit den Platzhaltern {x} {y} {z} und optional {lang}
+    --kachelgroesse N     Kantenlänge einer Kachel in Pixeln (nur zusammen mit --url, Standard 256)
+    --sprache CODE        Sprache der Beschriftung, z. B. de oder en (Standard: de)
+    --ausgabe DATEI       Ergebnisdatei; die Endung bestimmt das Format: .jpg .png .tif
+                          (Standard: karte.jpg)
+    --cache ORDNER        Ordner für die zwischengespeicherten Kacheln (Standard: tile)
+    --pause SEKUNDEN      Wartezeit nach jedem Download (Standard: 1)
+    --timeout SEKUNDEN    Maximale Wartezeit auf eine Serverantwort (Standard: 30)
+    --versuche N          Downloadversuche pro Kachel (Standard: 3)
+    --nur-laden           Kacheln nur herunterladen, kein Gesamtbild erzeugen
+    --max-megapixel N     Größtes Gesamtbild, das erzeugt wird (Standard: 1000)
+
+    Alle Optionen mit Erklärung:  python GoogleMapDownloader.py --help
+
+Zoomstufen
+----------
+    Auf Zoomstufe z besteht die Welt aus 2^z × 2^z Kacheln (Zoom 7 = 128 × 128).
+    Bildgröße in Pixeln = Anzahl Kacheln × Kachelgröße.
+    Arbeitsspeicher für das Gesamtbild: etwa Breite × Höhe × 3 Byte
+    (z. B. 10.000 × 10.000 Pixel = 100 Megapixel ≈ 300 MB).
+
+Gut zu wissen
+-------------
+    * Geladene Kacheln landen im Cache-Ordner, getrennt nach Quelle, Sprache und
+      Zoomstufe. Ein abgebrochener Lauf (Strg+C) kann einfach neu gestartet werden,
+      bereits vorhandene Kacheln werden nicht erneut geladen.
+    * Kacheln, die auch nach mehreren Versuchen fehlen, werden am Ende aufgelistet
+      und im Bild grau dargestellt. Ein erneuter Start versucht sie noch einmal.
+    * JPEG erlaubt höchstens 65.535 Pixel Kantenlänge. Für größere Bilder .png verwenden.
+    * Beachte die Nutzungsbedingungen der Kachelquelle: Google erlaubt das massenhafte
+      Herunterladen seiner Kacheln nicht, die NASA-Kacheln sind gemeinfrei.
+"""
+
+import argparse
+import hashlib
 import math
+import os
+import sys
 import time
-import random
+import urllib.error
+import urllib.request
 
-class GoogleMapDownloader:
+from PIL import Image, UnidentifiedImageError
+
+
+# Pillow bricht bei sehr großen Bildern sonst mit einer Warnung vor "Decompression Bombs" ab.
+# Große Bilder sind hier gewollt, die Größe wird stattdessen über --max-megapixel begrenzt.
+Image.MAX_IMAGE_PIXELS = None
+
+
+# Vordefinierte Kachelquellen.
+#   url           Vorlage der Kachel-Adresse; {x}, {y}, {z} und {lang} werden ersetzt.
+#   kachelgroesse Kantenlänge einer Kachel in Pixeln.
+#   max_zoom      Höchste Zoomstufe, für die die Quelle Kacheln liefert.
+QUELLEN = {
+    "google-gelaende": {
+        "url": "https://mt0.google.com/vt?lyrs=p&scale=2&x={x}&y={y}&z={z}&hl={lang}",
+        "kachelgroesse": 512,
+        "max_zoom": 21,
+    },
+    "nasa-relief": {
+        "url": (
+            "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/"
+            "BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/"
+            "{z}/{y}/{x}.jpeg"
+        ),
+        "kachelgroesse": 256,
+        "max_zoom": 8,
+    },
+}
+
+# Web Mercator ist nur bis zu diesem Breitengrad definiert (darüber wird die Projektion unendlich).
+MAX_BREITENGRAD = 85.0511287798
+
+# Kennung, mit der sich das Skript bei den Kachelservern meldet.
+USER_AGENT = "GoogleMapDownloader/2.0 (Python)"
+
+# Größte Kantenlänge, die das JPEG-Format speichern kann.
+JPEG_MAX_KANTE = 65535
+
+# Erlaubte Bildformate der Kacheln und die Dateiendung, unter der sie im Cache liegen.
+ENDUNGEN = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
+
+# Füllfarbe für Kacheln, die nicht geladen werden konnten.
+FARBE_FEHLT = (128, 128, 128)
+
+
+# ---------------------------------------------------------------------------
+# Umrechnung zwischen Koordinaten und Kachelnummern
+# ---------------------------------------------------------------------------
+
+def koordinate_zu_kachel(breite, laenge, zoom):
+    """Gibt die Nummer (x, y) der Kachel zurück, in der die Koordinate auf dieser Zoomstufe liegt."""
+    # Werte außerhalb des gültigen Bereichs auf den Rand setzen. Das verhindert die
+    # Division durch null an den Polen (Fehler 5).
+    breite = max(-MAX_BREITENGRAD, min(MAX_BREITENGRAD, breite))
+    laenge = max(-180.0, min(180.0, laenge))
+
+    # Anzahl der Kacheln pro Achse: 2 hoch Zoomstufe.
+    anzahl = 1 << zoom
+
+    # Längengrad linear auf 0 bis anzahl abbilden.
+    x = (laenge + 180.0) / 360.0 * anzahl
+
+    # Breitengrad mit der Mercator-Formel auf 0 (Norden) bis anzahl (Süden) abbilden.
+    sin_b = math.sin(math.radians(breite))
+    y = (0.5 - math.log((1 + sin_b) / (1 - sin_b)) / (4 * math.pi)) * anzahl
+
+    # Der rechte und untere Rand (genau 180° bzw. -85,05°) gehört noch zur letzten Kachel.
+    return min(int(x), anzahl - 1), min(int(y), anzahl - 1)
+
+
+def pruefe_bereich(x0, y0, breite, hoehe, zoom):
+    """Bricht mit einer verständlichen Meldung ab, wenn der Kachelbereich nicht existiert (Fehler 6)."""
+    anzahl = 1 << zoom
+    if breite < 1 or hoehe < 1:
+        raise ValueError("Breite und Höhe müssen mindestens 1 Kachel betragen.")
+    if x0 < 0 or y0 < 0 or x0 + breite > anzahl or y0 + hoehe > anzahl:
+        raise ValueError(
+            f"Der Bereich x={x0}..{x0 + breite - 1}, y={y0}..{y0 + hoehe - 1} liegt außerhalb der Karte. "
+            f"Auf Zoomstufe {zoom} sind nur x und y von 0 bis {anzahl - 1} gültig."
+        )
+
+
+def bestimme_bereich(args):
+    """Ermittelt aus den Aufrufparametern die linke obere Kachel sowie Breite und Höhe in Kacheln."""
+    zoom = args.zoom
+    anzahl = 1 << zoom
+
+    if args.welt:
+        # Die ganze Welt: alle Kacheln dieser Zoomstufe.
+        x0, y0, breite, hoehe = 0, 0, anzahl, anzahl
+
+    elif args.start is not None:
+        # Kachelnummern wurden direkt angegeben.
+        x0, y0 = args.start
+        breite, hoehe = args.groesse
+
+    elif args.zentrum is not None:
+        # Kachel der Koordinate bestimmen und den Ausschnitt darum herum legen.
+        breite, hoehe = args.groesse
+        if breite > anzahl or hoehe > anzahl:
+            raise ValueError(f"Auf Zoomstufe {zoom} ist die Welt nur {anzahl} × {anzahl} Kacheln groß.")
+        mitte_x, mitte_y = koordinate_zu_kachel(args.zentrum[0], args.zentrum[1], zoom)
+        x0 = mitte_x - breite // 2
+        y0 = mitte_y - hoehe // 2
+        # Liegt der Ort nahe am Kartenrand, den Ausschnitt in die Karte hineinschieben.
+        x0 = max(0, min(x0, anzahl - breite))
+        y0 = max(0, min(y0, anzahl - hoehe))
+
+    else:
+        # Ausschnitt über die vier Ränder in Grad.
+        nord, west, sued, ost = args.bereich
+        if nord <= sued:
+            raise ValueError("Bei --bereich muss Nord größer als Süd sein.")
+        if west >= ost:
+            raise ValueError("Bei --bereich muss West kleiner als Ost sein "
+                             "(Ausschnitte über die Datumsgrenze hinweg werden nicht unterstützt).")
+        x0, y0 = koordinate_zu_kachel(nord, west, zoom)
+        x1, y1 = koordinate_zu_kachel(sued, ost, zoom)
+        breite, hoehe = x1 - x0 + 1, y1 - y0 + 1
+
+    pruefe_bereich(x0, y0, breite, hoehe, zoom)
+    return x0, y0, breite, hoehe
+
+
+# ---------------------------------------------------------------------------
+# Cache und Download
+# ---------------------------------------------------------------------------
+
+def cache_ordner(basis, quelle_name, url_vorlage, sprache, zoom):
+    """Gibt den Cache-Ordner zurück, getrennt nach Quelle, Sprache und Zoomstufe (Fehler 1)."""
+    if quelle_name:
+        kennung = f"{quelle_name}_{sprache}"
+    else:
+        # Eigene URL: aus der Vorlage eine kurze, eindeutige Kennung bilden, damit
+        # verschiedene eigene Quellen sich nicht gegenseitig überschreiben.
+        pruefsumme = hashlib.sha1(f"{url_vorlage}|{sprache}".encode("utf-8")).hexdigest()[:10]
+        kennung = f"eigen_{pruefsumme}"
+    return os.path.join(basis, kennung, str(zoom))
+
+
+def finde_kachel(ordner, x, y):
+    """Sucht eine bereits gespeicherte Kachel und gibt ihren Pfad zurück, sonst None."""
+    for endung in ENDUNGEN.values():
+        pfad = os.path.join(ordner, str(x), f"{y}{endung}")
+        if os.path.isfile(pfad):
+            return pfad
+    return None
+
+
+def pruefe_bild(pfad):
+    """Öffnet eine Bilddatei vollständig und gibt ihr Format zurück; löst bei defekten Dateien eine Ausnahme aus."""
+    with Image.open(pfad) as bild:
+        format_name = bild.format
+        # load() dekodiert alle Pixel und erkennt so auch abgeschnittene Dateien.
+        bild.load()
+    if format_name not in ENDUNGEN:
+        raise ValueError(f"unerwartetes Bildformat {format_name}")
+    return format_name
+
+
+def lade_kachel(url, ordner, x, y, timeout, versuche):
     """
-        A class which generates high resolution google maps images given
-        a longitude, latitude and zoom level
+    Liefert den Pfad einer Kachel, aus dem Cache oder frisch heruntergeladen.
+
+    Rückgabe: (pfad, status). status ist "cache" oder "geladen"; schlägt alles fehl,
+    ist pfad None und status enthält die letzte Fehlermeldung.
     """
+    # Zuerst im Cache nachsehen. Eine defekte Datei wird gelöscht und neu geladen.
+    vorhanden = finde_kachel(ordner, x, y)
+    if vorhanden:
+        try:
+            pruefe_bild(vorhanden)
+            return vorhanden, "cache"
+        except Exception:
+            os.remove(vorhanden)
 
-    def __init__(self, lat, lng, zoom=12):
-        """
-            GoogleMapDownloader Constructor
+    # Jede Spalte bekommt einen eigenen Unterordner; fehlende Ordner werden angelegt (Fehler 9).
+    spalte = os.path.join(ordner, str(x))
+    os.makedirs(spalte, exist_ok=True)
+    temp = os.path.join(spalte, f"{y}.tmp")
 
-            Args:
-                lat:    The latitude of the location required
-                lng:    The longitude of the location required
-                zoom:   The zoom level of the location required, ranges from 0 - 23
-                        defaults to 12
-        """
-        self._lat = lat
-        self._lng = lng
-        self._zoom = zoom
-        self._tilesize = 512
+    letzter_fehler = "unbekannter Fehler"
+    for versuch in range(1, versuche + 1):
+        try:
+            # Herunterladen mit Zeitlimit, damit eine hängende Verbindung den Lauf nicht blockiert (Fehler 7).
+            anfrage = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            with urllib.request.urlopen(anfrage, timeout=timeout) as antwort:
+                daten = antwort.read()
 
-    def getXY(self):
-        """
-            Generates an X,Y tile coordinate based on the latitude, longitude 
-            and zoom level
+            # Erst in eine temporäre Datei schreiben und prüfen. Nur ein vollständiges,
+            # gültiges Bild wird unter dem endgültigen Namen abgelegt (Fehler 2).
+            with open(temp, "wb") as datei:
+                datei.write(daten)
+            format_name = pruefe_bild(temp)
+            ziel = os.path.join(spalte, f"{y}{ENDUNGEN[format_name]}")
+            os.replace(temp, ziel)
+            return ziel, "geladen"
 
-            Returns:    An X,Y tile coordinate
-        """
-        
-        tile_size = 512 
+        except urllib.error.HTTPError as fehler:
+            letzter_fehler = f"HTTP {fehler.code}"
+            # 404 heißt: Diese Kachel gibt es nicht. Weitere Versuche wären zwecklos.
+            if fehler.code == 404:
+                break
+        except UnidentifiedImageError:
+            # Der Server hat etwas geschickt, das kein Bild ist (z. B. eine Fehlerseite).
+            letzter_fehler = "Antwort des Servers ist kein gültiges Bild"
+        except Exception as fehler:
+            letzter_fehler = str(fehler) or type(fehler).__name__
+        finally:
+            # Reste eines fehlgeschlagenen Versuchs entfernen, auch bei Abbruch mit Strg+C.
+            if os.path.exists(temp):
+                os.remove(temp)
 
-        # Use a left shift to get the power of 2
-        # i.e. a zoom level of 2 will have 2^2 = 4 tiles
-        numTiles = 1 << self._zoom
+        # Vor dem nächsten Versuch mit wachsendem Abstand warten: 5 s, 10 s, 20 s, ...
+        if versuch < versuche:
+            time.sleep(5 * 2 ** (versuch - 1))
 
-        # Find the x_point given the longitude
-        point_x = (tile_size/ 2 + self._lng * tile_size / 360.0) * numTiles // tile_size
+    return None, letzter_fehler
 
-        # Convert the latitude to radians and take the sine
-        sin_y = math.sin(self._lat * (math.pi / 180.0))
 
-        # Calulate the y coorindate
-        point_y = ((tile_size / 2) + 0.5 * math.log((1+sin_y)/(1-sin_y)) * -(tile_size / (2 * math.pi))) * numTiles // tile_size
+# ---------------------------------------------------------------------------
+# Zusammensetzen und Speichern
+# ---------------------------------------------------------------------------
 
-        return int(point_x), int(point_y)
+def setze_zusammen(kacheln, breite, hoehe, kachelgroesse):
+    """Fügt die Kacheln zu einem Gesamtbild zusammen; fehlende Kacheln bleiben grau."""
+    gesamt = Image.new("RGB", (breite * kachelgroesse, hoehe * kachelgroesse), FARBE_FEHLT)
+    for (spalte, zeile), pfad in kacheln.items():
+        if pfad is None:
+            continue
+        with Image.open(pfad) as kachel:
+            # Einheitlich in RGB umwandeln (manche Quellen liefern PNG mit Transparenz oder Palette).
+            rgb = kachel.convert("RGB")
+        # Falls eine Quelle abweichende Kachelgrößen liefert, auf die erwartete Größe bringen.
+        if rgb.size != (kachelgroesse, kachelgroesse):
+            rgb = rgb.resize((kachelgroesse, kachelgroesse), Image.LANCZOS)
+        gesamt.paste(rgb, (spalte * kachelgroesse, zeile * kachelgroesse))
+    return gesamt
 
-    def cacheTilesAndCreateImage(self, **kwargs):
-        """
-            Downloads the tiles into the tile folder
-            
-            Args:
-                start_x:        The top-left x-tile coordinate
-                start_y:        The top-left y-tile coordinate
-                tile_width:     The number of tiles wide the image should be -
-                                defaults to 5
-                tile_height:    The number of tiles high the image should be -
-                                defaults to 5
-            Uses a n * m matrix of 12x8 tile size matrix
-        """
 
-        start_x = kwargs.get('start_x', None)
-        start_y = kwargs.get('start_y', None)
-        tile_width = kwargs.get('tile_width', 5)
-        tile_height = kwargs.get('tile_height', 5)
-        zoom = kwargs.get('zoom',self._zoom)
-        tile_size = self._tilesize
+def speichere(bild, pfad):
+    """Speichert das Bild; das Format ergibt sich aus der Dateiendung."""
+    endung = os.path.splitext(pfad)[1].lower()
+    if endung in (".jpg", ".jpeg"):
+        bild.save(pfad, quality=90, optimize=True)
+    elif endung in (".tif", ".tiff"):
+        bild.save(pfad, compression="tiff_adobe_deflate")
+    else:
+        bild.save(pfad)
 
-        # Check that we have x and y tile coordinates
-        if start_x == None or start_y == None :
-            start_x, start_y = self.getXY()
 
-        # Determine the size of the image
-        width, height = tile_size * tile_width, tile_size * tile_height
-        
-        #Create a new image of the size require
-        #print('width ' + str(width) + ' height ' + str(height))
-        map_img = Image.new('RGB', (width,height))
-        
-        # create outer matrix containing inner ones
-        inner_x, inner_y = 12, 8
-        outer_x = tile_width // inner_x;
-        outer_y = tile_height // inner_y;
-        if tile_width % inner_x > 0:
-            outer_x += 1
-        if tile_height % inner_y > 0:
-            outer_y += 1
+# ---------------------------------------------------------------------------
+# Kommandozeile
+# ---------------------------------------------------------------------------
 
-        print("outer matrix size is "+str(outer_x) + "x" + str(outer_y))
-        outerM = [[bool for i in range(outer_x)] for j in range(outer_y)]
-        count = 0
+def groesse_wert(text):
+    """Wandelt eine Angabe wie "5x5" in das Zahlenpaar (5, 5) um."""
+    try:
+        breite, hoehe = (int(teil) for teil in text.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"'{text}' ist keine gültige Größe, erwartet z. B. 5x5")
+    return breite, hoehe
 
-        for x in range(0, outer_x):
-            for y in range(0, outer_y) :
-                outerM[x][y] = False
-                if outerM[x][y] == False :
-                    for ix in range(0, inner_x):
-                        for iy in range(0, inner_y) :
-                            absolute_x = start_x + x * inner_x + ix
-                            absolute_y = start_y + y * inner_y + iy
-                            # get only if within range
-                            if (absolute_x < start_x + tile_width) and (absolute_y < start_y + tile_height) :
-                                url = 'https://mt0.google.com/vt?lyrs=p&scale=2&x='+str(absolute_x)+'&y='+str(absolute_y)+'&z='+str(zoom)+'&hl=de'
-                                current_tile = 'tile/{0:0>3}-{1:0>3}.jpeg'.format(absolute_x,absolute_y)
-                                #print(current_tile)
-                                if os.path.isfile(current_tile):
-                                    print ("found in cache "  + current_tile)
-                                else:
-                                    # sleep only once before fetching an ULR, 
-                                    # if not done for this inner cluster
-                                    if outerM[x][y] == False :
-                                        sl = random.randint(300, 600)
-                                        print("sleep " + str(sl))
-                                        time.sleep(sl)
-                                        outerM[x][y] = True
-                                    print ("retrieve " + current_tile)
-                                    f = open(current_tile, 'wb')
-                                    f.write(urllib.request.urlopen(url).read())
-                                    f.close()
-                                count += 1
-                                
-                                # add tile to jigsaw
-                                im = Image.open(current_tile)
-                                # calculate absolute positions starting from zero
-                                abs_zero_x = x * inner_x + ix
-                                abs_zero_y = y * inner_y + iy
-                                map_img.paste(im, (abs_zero_x*tile_size, abs_zero_y*tile_size))
-                
-                outerM[x][y] = True
-        print(count)
-        return map_img
+
+def lies_argumente():
+    """Definiert und liest die Kommandozeilenparameter."""
+    parser = argparse.ArgumentParser(
+        description="Lädt Kartenkacheln und setzt sie zu einem großen Bild zusammen. "
+                    "Eine ausführliche Anleitung steht am Anfang des Skripts.",
+    )
+    parser.add_argument("--zoom", type=int, required=True, help="Zoomstufe (0 bis max. 21, je nach Quelle)")
+
+    # Genau eine Art der Bereichsangabe ist erlaubt.
+    bereich = parser.add_mutually_exclusive_group(required=True)
+    bereich.add_argument("--zentrum", type=float, nargs=2, metavar=("BREITE", "LAENGE"),
+                         help="Mittelpunkt in Grad, zusammen mit --groesse")
+    bereich.add_argument("--bereich", type=float, nargs=4, metavar=("NORD", "WEST", "SUED", "OST"),
+                         help="Kartenausschnitt in Grad")
+    bereich.add_argument("--start", type=int, nargs=2, metavar=("X", "Y"),
+                         help="linke obere Kachelnummer, zusammen mit --groesse")
+    bereich.add_argument("--welt", action="store_true", help="ganze Welt")
+
+    parser.add_argument("--groesse", type=groesse_wert, metavar="BxH",
+                        help="Größe in Kacheln, z. B. 5x5 (für --zentrum und --start)")
+    parser.add_argument("--quelle", choices=sorted(QUELLEN), default="google-gelaende",
+                        help="vordefinierte Kachelquelle (Standard: google-gelaende)")
+    parser.add_argument("--url", help="eigene URL-Vorlage mit {x} {y} {z} und optional {lang}")
+    parser.add_argument("--kachelgroesse", type=int, default=256,
+                        help="Kachelgröße in Pixeln bei --url (Standard: 256)")
+    parser.add_argument("--sprache", default="de", help="Sprache der Beschriftung (Standard: de)")
+    parser.add_argument("--ausgabe", default="karte.jpg", help="Ergebnisdatei (Standard: karte.jpg)")
+    parser.add_argument("--cache", default="tile", help="Cache-Ordner (Standard: tile)")
+    parser.add_argument("--pause", type=float, default=1.0, help="Sekunden Pause nach jedem Download (Standard: 1)")
+    parser.add_argument("--timeout", type=float, default=30.0, help="Zeitlimit pro Anfrage in Sekunden (Standard: 30)")
+    parser.add_argument("--versuche", type=int, default=3, help="Downloadversuche pro Kachel (Standard: 3)")
+    parser.add_argument("--nur-laden", action="store_true", help="nur herunterladen, kein Gesamtbild erzeugen")
+    parser.add_argument("--max-megapixel", type=float, default=1000,
+                        help="größtes Gesamtbild in Megapixeln (Standard: 1000)")
+
+    args = parser.parse_args()
+
+    # Abhängigkeiten zwischen den Parametern prüfen, die argparse selbst nicht abbilden kann.
+    if (args.zentrum is not None or args.start is not None) and args.groesse is None:
+        parser.error("--zentrum und --start brauchen zusätzlich --groesse, z. B. --groesse 5x5")
+    if args.zoom < 0:
+        parser.error("--zoom darf nicht negativ sein")
+    if args.versuche < 1:
+        parser.error("--versuche muss mindestens 1 sein")
+    return args
+
 
 def main():
-    gmd = GoogleMapDownloader(-42 , 173, 7)
-    print("The tile coorindates are {}".format(gmd.getXY()))
+    args = lies_argumente()
 
-    try:
-        img = gmd.cacheTilesAndCreateImage(start_x=4,start_y=11,tile_width=124,tile_height=83,zoom=7)
-    except IOError:
-        print("Cannot progress - IOError possibly due to an invalid image download")
+    # Kachelquelle festlegen: eigene URL oder eine der vordefinierten Quellen.
+    if args.url:
+        quelle_name = None
+        url_vorlage = args.url
+        kachelgroesse = args.kachelgroesse
+        max_zoom = None
     else:
-        #Save the image to disk
-        img.save("world_hires.png")
-        print("The map has successfully been created")
+        quelle_name = args.quelle
+        url_vorlage = QUELLEN[quelle_name]["url"]
+        kachelgroesse = QUELLEN[quelle_name]["kachelgroesse"]
+        max_zoom = QUELLEN[quelle_name]["max_zoom"]
+
+    if max_zoom is not None and args.zoom > max_zoom:
+        print(f"Hinweis: Die Quelle {quelle_name} liefert Kacheln nur bis Zoomstufe {max_zoom}.")
+
+    # Es gibt nur noch eine einzige Zoomangabe; Umrechnung und Download nutzen
+    # garantiert denselben Wert (Fehler 4).
+    try:
+        x0, y0, breite, hoehe = bestimme_bereich(args)
+    except ValueError as fehler:
+        sys.exit(f"Fehler: {fehler}")
+
+    ordner = cache_ordner(args.cache, quelle_name, url_vorlage, args.sprache, args.zoom)
+    gesamt_anzahl = breite * hoehe
+    bild_breite, bild_hoehe = breite * kachelgroesse, hoehe * kachelgroesse
+
+    print(f"Zoomstufe {args.zoom}: Kacheln x={x0}..{x0 + breite - 1}, y={y0}..{y0 + hoehe - 1}")
+    print(f"{breite} × {hoehe} = {gesamt_anzahl} Kacheln, Gesamtbild {bild_breite} × {bild_hoehe} Pixel")
+    print(f"Cache: {ordner}")
+
+    # Alle Kacheln zeilenweise abarbeiten. Ein Fehler bei einer Kachel beendet
+    # nicht den ganzen Lauf, die Kachel wird nur vermerkt (Fehler 8).
+    # Die frühere Hilfsmatrix "outerM" entfällt vollständig (Fehler 3).
+    kacheln = {}
+    fehlend = []
+    aus_cache = geladen = 0
+    try:
+        for zeile in range(hoehe):
+            for spalte in range(breite):
+                x, y = x0 + spalte, y0 + zeile
+                url = url_vorlage.format(x=x, y=y, z=args.zoom, lang=args.sprache)
+                pfad, status = lade_kachel(url, ordner, x, y, args.timeout, args.versuche)
+                kacheln[(spalte, zeile)] = pfad
+
+                if status == "cache":
+                    aus_cache += 1
+                elif status == "geladen":
+                    geladen += 1
+                    # Nur nach echten Downloads warten, Cache-Treffer brauchen keine Pause.
+                    time.sleep(args.pause)
+                else:
+                    fehlend.append((x, y, status))
+                    print(f"\nKachel x={x}, y={y} fehlt: {status}")
+
+                # Fortschritt in einer Zeile laufend aktualisieren.
+                fertig = len(kacheln)
+                print(f"\r{fertig}/{gesamt_anzahl} Kacheln ({fertig * 100 // gesamt_anzahl} %) – "
+                      f"geladen {geladen}, aus Cache {aus_cache}, fehlend {len(fehlend)}",
+                      end="", flush=True)
+    except KeyboardInterrupt:
+        print("\nAbgebrochen. Bereits geladene Kacheln bleiben im Cache, ein neuer Start macht dort weiter.")
+        sys.exit(130)
+    print()
+
+    # Zusammenfassung der fehlenden Kacheln.
+    if fehlend:
+        print(f"{len(fehlend)} Kachel(n) konnten nicht geladen werden:")
+        for x, y, grund in fehlend[:20]:
+            print(f"  x={x}, y={y}: {grund}")
+        if len(fehlend) > 20:
+            print(f"  ... und {len(fehlend) - 20} weitere")
+        print("Ein erneuter Start versucht sie noch einmal.")
+
+    if args.nur_laden:
+        print("Fertig (--nur-laden, kein Gesamtbild erzeugt).")
+        return
+
+    # Vor dem Zusammensetzen prüfen, ob das Bild in den gesetzten Rahmen passt.
+    megapixel = bild_breite * bild_hoehe / 1e6
+    if megapixel > args.max_megapixel:
+        sys.exit(
+            f"Das Gesamtbild hätte {megapixel:.0f} Megapixel (ca. {megapixel * 3 / 1000:.1f} GB Arbeitsspeicher) "
+            f"und liegt über --max-megapixel {args.max_megapixel:.0f}. Die Kacheln liegen im Cache. "
+            f"Wähle einen kleineren Bereich oder erhöhe --max-megapixel, wenn genug Speicher frei ist."
+        )
+
+    endung = os.path.splitext(args.ausgabe)[1].lower()
+    if endung in (".jpg", ".jpeg") and max(bild_breite, bild_hoehe) > JPEG_MAX_KANTE:
+        sys.exit(f"JPEG erlaubt höchstens {JPEG_MAX_KANTE} Pixel Kantenlänge. "
+                 f"Bitte eine Ausgabedatei mit der Endung .png angeben.")
+
+    print(f"Setze {gesamt_anzahl} Kacheln zusammen ...")
+    bild = setze_zusammen(kacheln, breite, hoehe, kachelgroesse)
+    print(f"Speichere {args.ausgabe} ...")
+    speichere(bild, args.ausgabe)
+    print(f"Fertig: {args.ausgabe} ({bild_breite} × {bild_hoehe} Pixel)")
 
 
-if __name__ == '__main__':  main()
+if __name__ == "__main__":
+    main()
