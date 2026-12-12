@@ -42,9 +42,20 @@ Bereich festlegen
 
         python GoogleMapDownloader.py --zoom 7 --zentrum -42 173 --groesse 4x4
 
+Kartenart wählen
+----------------
+    Standard ist die Geländekarte (terrain). Für die Straßenkarte --kartentyp roadmap
+    anhängen:
+
+        python GoogleMapDownloader.py --zoom 12 --zentrum 52.52 13.405 --groesse 4x4 --kartentyp roadmap
+
+    Die Geländekarte gibt es meist nur bis Zoomstufe 15, die Straßenkarte bis 21.
+
 Weitere Optionen
 ----------------
-    --quelle NAME         Kachelquelle: google-gelaende (Standard) oder nasa-relief
+    --quelle NAME         Kachelquelle: google (Standard) oder nasa-relief
+    --kartentyp TYP       Kartenart bei --quelle google: terrain (Gelände, Standard)
+                          oder roadmap (Straßenkarte)
     --url VORLAGE         eigene Kachel-URL mit den Platzhaltern {x} {y} {z} und optional {lang}
     --kachelgroesse N     Kantenlänge einer Kachel in Pixeln (nur zusammen mit --url, Standard 256)
     --sprache CODE        Sprache der Beschriftung, z. B. de oder en (Standard: de)
@@ -68,8 +79,8 @@ Zoomstufen
 
 Gut zu wissen
 -------------
-    * Geladene Kacheln landen im Cache-Ordner, getrennt nach Quelle, Sprache und
-      Zoomstufe. Ein abgebrochener Lauf (Strg+C) kann einfach neu gestartet werden,
+    * Geladene Kacheln landen im Cache-Ordner, getrennt nach Quelle, Kartenart,
+      Sprache und Zoomstufe. Ein abgebrochener Lauf (Strg+C) kann einfach neu gestartet werden,
       bereits vorhandene Kacheln werden nicht erneut geladen.
     * Kacheln, die auch nach mehreren Versuchen fehlen, werden am Ende aufgelistet
       und im Bild grau dargestellt. Ein erneuter Start versucht sie noch einmal.
@@ -96,14 +107,21 @@ Image.MAX_IMAGE_PIXELS = None
 
 
 # Vordefinierte Kachelquellen.
-#   url           Vorlage der Kachel-Adresse; {x}, {y}, {z} und {lang} werden ersetzt.
+#   url           Vorlage der Kachel-Adresse; {x}, {y}, {z} und {lang} werden ersetzt,
+#                 {typ} durch den Code der gewählten Kartenart.
 #   kachelgroesse Kantenlänge einer Kachel in Pixeln.
 #   max_zoom      Höchste Zoomstufe, für die die Quelle Kacheln liefert.
+#   kartentypen   Optional: wählbare Kartenarten mit ihrem Code für {typ} und eigener
+#                 höchster Zoomstufe. Quellen ohne diesen Eintrag haben nur eine Kartenart.
 QUELLEN = {
-    "google-gelaende": {
-        "url": "https://mt0.google.com/vt?lyrs=p&scale=2&x={x}&y={y}&z={z}&hl={lang}",
+    "google": {
+        "url": "https://mt0.google.com/vt?lyrs={typ}&scale=2&x={x}&y={y}&z={z}&hl={lang}",
         "kachelgroesse": 512,
-        "max_zoom": 21,
+        "kartentypen": {
+            # lyrs=p: Gelände mit Beschriftung, lyrs=m: normale Straßenkarte.
+            "terrain": {"code": "p", "max_zoom": 15},
+            "roadmap": {"code": "m", "max_zoom": 21},
+        },
     },
     "nasa-relief": {
         "url": (
@@ -371,8 +389,10 @@ def lies_argumente():
 
     parser.add_argument("--groesse", type=groesse_wert, metavar="BxH",
                         help="Größe in Kacheln, z. B. 5x5 (für --zentrum und --start)")
-    parser.add_argument("--quelle", choices=sorted(QUELLEN), default="google-gelaende",
-                        help="vordefinierte Kachelquelle (Standard: google-gelaende)")
+    parser.add_argument("--quelle", choices=sorted(QUELLEN), default="google",
+                        help="vordefinierte Kachelquelle (Standard: google)")
+    parser.add_argument("--kartentyp", choices=["terrain", "roadmap"],
+                        help="Kartenart bei --quelle google: terrain (Gelände, Standard) oder roadmap (Straßenkarte)")
     parser.add_argument("--url", help="eigene URL-Vorlage mit {x} {y} {z} und optional {lang}")
     parser.add_argument("--kachelgroesse", type=int, default=256,
                         help="Kachelgröße in Pixeln bei --url (Standard: 256)")
@@ -407,14 +427,29 @@ def main():
         url_vorlage = args.url
         kachelgroesse = args.kachelgroesse
         max_zoom = None
+        if args.kartentyp:
+            print("Hinweis: --kartentyp wirkt nicht bei einer eigenen --url und wird ignoriert.")
     else:
+        quelle = QUELLEN[args.quelle]
         quelle_name = args.quelle
-        url_vorlage = QUELLEN[quelle_name]["url"]
-        kachelgroesse = QUELLEN[quelle_name]["kachelgroesse"]
-        max_zoom = QUELLEN[quelle_name]["max_zoom"]
+        url_vorlage = quelle["url"]
+        kachelgroesse = quelle["kachelgroesse"]
+        if "kartentypen" in quelle:
+            # Gewählte Kartenart, ohne Angabe die erste der Liste (terrain).
+            kartentyp = args.kartentyp or next(iter(quelle["kartentypen"]))
+            typ = quelle["kartentypen"][kartentyp]
+            url_vorlage = url_vorlage.replace("{typ}", typ["code"])
+            max_zoom = typ["max_zoom"]
+            # Die Kartenart gehört in den Namen des Cache-Ordners, sonst würden
+            # Gelände- und Straßenkacheln vermischt.
+            quelle_name = f"{quelle_name}_{kartentyp}"
+        else:
+            max_zoom = quelle["max_zoom"]
+            if args.kartentyp:
+                print(f"Hinweis: Die Quelle {args.quelle} hat nur eine Kartenart, --kartentyp wird ignoriert.")
 
     if max_zoom is not None and args.zoom > max_zoom:
-        print(f"Hinweis: Die Quelle {quelle_name} liefert Kacheln nur bis Zoomstufe {max_zoom}.")
+        print(f"Hinweis: {quelle_name} liefert Kacheln meist nur bis Zoomstufe {max_zoom}.")
 
     # Es gibt nur noch eine einzige Zoomangabe; Umrechnung und Download nutzen
     # garantiert denselben Wert (Fehler 4).
