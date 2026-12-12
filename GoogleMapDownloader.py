@@ -175,7 +175,7 @@ QUELLEN = {
         },
     },
     "esri": {
-        # Esri ArcGIS Online, frei abrufbare Basiskarten (Satellit, Topo, Straße, Gelände).
+        # Esri ArcGIS Online, ohne Schlüssel abrufbare Basiskarten (Satellit, Topo, Straße, Gelände).
         # Wie bei GIBS steht y vor x; {typ} ist der Name des Kartendienstes.
         "url": "https://server.arcgisonline.com/ArcGIS/rest/services/{typ}/MapServer/tile/{z}/{y}/{x}",
         "kachelgroesse": 256,
